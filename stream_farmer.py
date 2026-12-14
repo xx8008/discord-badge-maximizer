@@ -1213,6 +1213,10 @@ class ViewerEngine:
                     if not msg:
                         continue
                     if isinstance(msg, dict) and msg.get("op") == "close":
+                        code = msg.get("code")
+                        if code == 4004:
+                            C.err("viewer", "alt token invalid/expired (code 4004) — update via Option 3 or 6")
+                            self.running = False
                         break
 
                     op = msg.get("op")
@@ -2642,6 +2646,11 @@ class StreamFarmerApp:
             return
 
         cid = extract_channel_id(raw_in)
+        me_status, _ = _discord_api_get("https://discord.com/api/v9/users/@me", self.state.viewer_token, self.session.super_props)
+        if me_status == 401:
+            C.err("viewer", "alt token is invalid or expired (HTTP 401) — update via Option 3 or 6")
+            input("  press enter to return to menu")
+            return
         gid = self.state.last_guild_id if cid == self.state.last_channel_id else ""
         if not gid:
             status, ch_data = _discord_api_get(
