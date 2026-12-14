@@ -17,6 +17,7 @@ Features:
 from __future__ import annotations
 
 import base64
+import getpass
 import json
 import os
 import re
@@ -2382,6 +2383,72 @@ def inspect_profile(state: State, session: Session, console: Console) -> None:
     input("  press enter to continue")
 
 
+def _discord_api_post(url: str, payload: dict, super_props: str, cookie: str = "") -> tuple[int, dict]:
+    headers = {
+        "content-type": "application/json",
+        "user-agent": USER_AGENT,
+        "x-super-properties": super_props,
+    }
+    if cookie:
+        headers["cookie"] = f"cf_clearance={cookie}" if "cf_clearance=" not in cookie else cookie
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            err_data = json.loads(exc.read().decode("utf-8"))
+        except Exception:
+            err_data = {"message": str(exc.reason)}
+        return exc.code, err_data
+    except Exception as exc:
+        return 0, {"message": str(exc)}
+
+
+def _login_with_credentials(super_props: str, cookie: str, console: Console) -> str:
+    """Log into Discord via /auth/login using matching Discord Client super_properties."""
+    C = console
+    email = input("  email or phone: ").strip()
+    if not email:
+        return ""
+    password = getpass.getpass("  password (hidden): ")
+    if not password:
+        return ""
+
+    C.info("auth", "logging into discord...")
+    status, data = _discord_api_post(
+        "https://discord.com/api/v9/auth/login",
+        {"login": email, "password": password, "undelete": False},
+        super_props,
+        cookie,
+    )
+
+    if data.get("captcha_key") or data.get("captcha_sitekey"):
+        C.err("auth", "discord requested a CAPTCHA — cannot complete automated login.")
+        C.info("tip: log in via Discord app/browser and paste token instead.")
+        return ""
+
+    if data.get("mfa") and data.get("ticket"):
+        code = input("  2FA code (6-digit): ").strip()
+        if not code:
+            return ""
+        status, data = _discord_api_post(
+            "https://discord.com/api/v9/auth/mfa/totp",
+            {"code": code, "ticket": data["ticket"]},
+            super_props,
+            cookie,
+        )
+
+    tok = data.get("token", "")
+    if tok:
+        C.ok("auth", "login successful")
+        return tok
+
+    msg = data.get("message", f"HTTP {status}")
+    C.err("auth", f"login failed: {msg}")
+    return ""
+
+
 class StreamFarmerApp:
     def __init__(self) -> None:
         self.console = Console()
@@ -2392,6 +2459,7 @@ class StreamFarmerApp:
         _set_low_priority()
         C = self.console
         C.banner()
+        self._new_session()
 
         if not self.state.has_token:
             self._prompt_token()
@@ -2410,7 +2478,6 @@ class StreamFarmerApp:
             return
 
         C.info("validating session...")
-        self._new_session()
         try:
             ensure_token(self.state, self.session.super_props)
             C.ok("auth", "ready")
@@ -2429,9 +2496,16 @@ class StreamFarmerApp:
         self.session = Session.new()
 
     def _prompt_token(self) -> None:
-        entered = input("  token: ").strip()
+        print("  1. Login with Email & Password")
+        print("  2. Paste Token manually")
+        mode = input("  > ").strip()
+        if mode == "1":
+            entered = _login_with_credentials(self.session.super_props, self.state.cookie, self.console)
+        else:
+            entered = input("  token: ").strip()
         if entered:
             self.state.token = entered
+            self.state.fetched_at = 0
             self.state.save()
             self.console.ok("token", "saved")
 
@@ -2496,7 +2570,17 @@ class StreamFarmerApp:
     def _reset_main_token(self) -> None:
         C = self.console
         C.rule()
-        entered = input("  new main token (enter to clear): ").strip()
+        print("  1. Login with Email & Password")
+        print("  2. Paste new token")
+        print("  3. Clear token")
+        mode = input("  > ").strip()
+        if mode == "1":
+            entered = _login_with_credentials(self.session.super_props, self.state.cookie, C)
+        elif mode == "2":
+            entered = input("  new main token: ").strip()
+        else:
+            entered = ""
+
         if entered:
             self.state.token = entered
             self.state.fetched_at = 0
@@ -2508,7 +2592,7 @@ class StreamFarmerApp:
                 C.ok("token", "updated and verified")
             except Exception as exc:
                 C.warn("token", f"saved ({exc})")
-        else:
+        elif mode == "3":
             self.state.token = ""
             self.state.analytics_token = ""
             self.state.save()
