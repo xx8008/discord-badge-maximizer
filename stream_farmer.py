@@ -2539,6 +2539,17 @@ class StreamFarmerApp:
             C.err("auth", str(exc))
         time.sleep(0.8)
 
+    def _choose_token_input(self, label: str) -> tuple[str, str]:
+        print("  1. Login with Email & Password")
+        print("  2. Paste new token")
+        print("  3. Clear token")
+        mode = input("  > ").strip()
+        if mode == "1":
+            return mode, _login_with_credentials(self.session.super_props, self.state.cookie, self.console)
+        if mode == "2":
+            return mode, input(f"  {label}: ").strip()
+        return mode, ""
+
     def _prompt_viewer_token(self) -> None:
         C = self.console
         C.rule()
@@ -2550,12 +2561,14 @@ class StreamFarmerApp:
             else (self.state.viewer_token or "Not set")
         )
         C.info(f"current: {curr}")
-        entered = input("  alt token (enter to clear): ").strip()
-        self.state.viewer_token = entered
-        self.state.save()
+        mode, entered = self._choose_token_input("alt token")
         if entered:
+            self.state.viewer_token = entered
+            self.state.save()
             C.ok("viewer", "alt token saved")
-        else:
+        elif mode == "3":
+            self.state.viewer_token = ""
+            self.state.save()
             C.warn("viewer", "alt token cleared")
         time.sleep(0.8)
 
@@ -2570,16 +2583,7 @@ class StreamFarmerApp:
     def _reset_main_token(self) -> None:
         C = self.console
         C.rule()
-        print("  1. Login with Email & Password")
-        print("  2. Paste new token")
-        print("  3. Clear token")
-        mode = input("  > ").strip()
-        if mode == "1":
-            entered = _login_with_credentials(self.session.super_props, self.state.cookie, C)
-        elif mode == "2":
-            entered = input("  new main token: ").strip()
-        else:
-            entered = ""
+        mode, entered = self._choose_token_input("new main token")
 
         if entered:
             self.state.token = entered
@@ -2602,12 +2606,14 @@ class StreamFarmerApp:
     def _reset_alt_token(self) -> None:
         C = self.console
         C.rule()
-        entered = input("  new alt token (enter to clear): ").strip()
-        self.state.viewer_token = entered
-        self.state.save()
+        mode, entered = self._choose_token_input("new alt token")
         if entered:
+            self.state.viewer_token = entered
+            self.state.save()
             C.ok("viewer", "alt token updated")
-        else:
+        elif mode == "3":
+            self.state.viewer_token = ""
+            self.state.save()
             C.warn("viewer", "alt token cleared")
         time.sleep(0.8)
 
