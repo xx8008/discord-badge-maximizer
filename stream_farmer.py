@@ -1256,9 +1256,13 @@ class ViewerEngine:
                                 self.watch(self.stream_key, force=True)
                         elif t == "STREAM_CREATE":
                             key = d.get("stream_key", "")
-                            if key and (not self.stream_key or key == self.stream_key):
+                            if key and (not self.channel_id or f":{self.channel_id}:" in key) and (not self.stream_key or key == self.stream_key):
                                 time.sleep(0.5)
                                 self.watch(key, force=True)
+                        elif t == "STREAM_DELETE":
+                            if d.get("stream_key") == self.stream_key:
+                                self._is_watching = False
+                                self.stream_key = ""
             except Exception:
                 pass
             if not self.running:
@@ -2477,13 +2481,15 @@ class StreamFarmerApp:
             C.err("cookie", "required to run")
             return
 
-        C.info("validating session...")
-        try:
-            ensure_token(self.state, self.session.super_props)
-            C.ok("auth", "ready")
-        except Exception as exc:
-            C.err("auth", str(exc))
-            return
+        if self.state.has_token and self.state.has_cookie:
+            C.info("validating session...")
+            try:
+                ensure_token(self.state, self.session.super_props)
+                C.ok("auth", "ready")
+            except Exception as exc:
+                C.warn("auth", f"main token check failed ({exc}) — update via Option 5 or use Option 7 (Alt-Only Watcher)")
+        elif self.state.has_viewer_token:
+            C.warn("auth", "no main token set — use Option 5 to add one, or Option 7 for Alt-Only Watcher")
 
         if not HAS_CRYPTO:
             C.err("crypto", "cryptography package missing! Run: pip install -r requirements.txt")
@@ -2617,6 +2623,73 @@ class StreamFarmerApp:
             C.warn("viewer", "alt token cleared")
         time.sleep(0.8)
 
+    def run_alt_watcher(self) -> None:
+        C = self.console
+        C.rule()
+        if not self.state.has_viewer_token:
+            C.err("viewer", "no alt token set — configure it via Option 3 first")
+            input("  press enter to return to menu")
+            return
+
+        default_cid = self.state.last_channel_id
+        prompt_str = (
+            f"  voice channel id or link [default: {default_cid}]: "
+            if default_cid
+            else "  voice channel id or link: "
+        )
+        raw_in = input(prompt_str).strip() or default_cid
+        if not raw_in or raw_in.lower() in ("q", "quit", "exit"):
+            return
+
+        cid = extract_channel_id(raw_in)
+        gid = self.state.last_guild_id if cid == self.state.last_channel_id else ""
+        if not gid:
+            status, ch_data = _discord_api_get(
+                f"https://discord.com/api/v9/channels/{cid}",
+                self.state.viewer_token,
+                self.session.super_props,
+            )
+            if status == 200 and isinstance(ch_data, dict):
+                gid = str(ch_data.get("guild_id", ""))
+                ch_name = ch_data.get("name", cid)
+            else:
+                C.err("channel", f"could not look up channel {cid} (HTTP {status})")
+                input("  press enter to return to menu")
+                return
+        else:
+            ch_name = cid
+
+        if not gid:
+            C.err("channel", "channel is not in a server")
+            input("  press enter to return to menu")
+            return
+
+        self.state.last_guild_id = gid
+        self.state.last_channel_id = cid
+        self.state.save()
+
+        C.info("viewer", f"starting alt watcher in #{ch_name} ({cid})...")
+        C.info("stream from your Discord app on your main account; press enter here to stop")
+        C.rule()
+
+        viewer = ViewerEngine(self.state.viewer_token, C)
+        viewer.start(gid, cid)
+        try:
+            import msvcrt
+            while viewer.running:
+                if msvcrt.kbhit():
+                    if msvcrt.getch() in (b"\r", b"\n", b"\x03"):
+                        break
+                time.sleep(0.25)
+        except Exception:
+            while viewer.running:
+                time.sleep(0.5)
+
+        viewer.stop()
+        C.info("viewer", "alt watcher stopped")
+        C.rule()
+        input("  press enter to return to menu")
+
     def menu(self) -> None:
         C = self.console
         while True:
@@ -2630,7 +2703,8 @@ class StreamFarmerApp:
             print("  4. Refresh Auth (Token & Cookie)")
             print("  5. Reset Main Token")
             print("  6. Reset Alt Token")
-            print("  7. Exit")
+            print("  7. Alt-Only Watcher (Use with Discord App)")
+            print("  8. Exit")
             C.rule()
 
             choice = input("  > ").strip()
@@ -2647,7 +2721,9 @@ class StreamFarmerApp:
                 self._reset_main_token()
             elif choice == "6":
                 self._reset_alt_token()
-            elif choice in ("7", "exit", "q"):
+            elif choice == "7":
+                self.run_alt_watcher()
+            elif choice in ("8", "exit", "q"):
                 break
             else:
                 C.warn("input", "invalid option")
