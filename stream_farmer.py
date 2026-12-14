@@ -790,11 +790,13 @@ class VoiceConnection:
             last_hb = time.time()
             while self.running and self.ws and not self.ws.closed:
                 now = time.time()
-                if now - last_hb >= self.heartbeat_interval:
+                remaining = self.heartbeat_interval - (now - last_hb)
+                if remaining <= 0:
                     self._send_heartbeat()
                     last_hb = now
+                    remaining = self.heartbeat_interval
                 try:
-                    msg = self.ws.recv(timeout=1.0)
+                    msg = self.ws.recv(timeout=max(0.5, remaining))
                     if not msg:
                         continue
                     op = msg.get("op")
@@ -1200,11 +1202,13 @@ class ViewerEngine:
                 last_hb = time.time()
                 while self.running and self.ws and not self.ws.closed:
                     now = time.time()
-                    if now - last_hb > self.heartbeat_interval:
+                    remaining = self.heartbeat_interval - (now - last_hb)
+                    if remaining <= 0:
                         self.ws.send(json.dumps({"op": 1, "d": self.sequence}))
                         last_hb = now
+                        remaining = self.heartbeat_interval
 
-                    msg = self.ws.recv(timeout=1.0)
+                    msg = self.ws.recv(timeout=max(0.5, remaining))
                     if not msg:
                         continue
                     if isinstance(msg, dict) and msg.get("op") == "close":
@@ -1322,6 +1326,7 @@ class GatewayStreamEngine:
         self._cycle_count = 0
         self.last_tick_time = 0.0
         self.ready_received = threading.Event()
+        self._stop_event = threading.Event()
         self._cached_supplemental_guilds: list[dict] = []
 
     def get_viewer_count(self) -> int:
@@ -1403,7 +1408,7 @@ class GatewayStreamEngine:
             self.viewer_engine.leave_voice()
 
         while self.running and time.time() < self._break_until:
-            time.sleep(1.0)
+            self._stop_event.wait(min(10.0, max(0.5, self._break_until - time.time())))
 
         if not self.running:
             self._on_break = False
@@ -1435,8 +1440,7 @@ class GatewayStreamEngine:
     def _stream_ticker(self) -> None:
         self.last_tick_time = time.time()
         while self.running:
-            time.sleep(1.0)
-            if not self.running:
+            if self._stop_event.wait(30.0) or not self.running:
                 break
             now = time.time()
             dt = now - self.last_tick_time
@@ -1491,6 +1495,7 @@ class GatewayStreamEngine:
         self._user_left_vc = False
         self._was_already_in_vc = False
         self.ready_received.clear()
+        self._stop_event.clear()
 
         threading.Thread(target=self._event_loop, daemon=True).start()
         self.ready_received.wait(timeout=5.0)
@@ -1655,8 +1660,7 @@ class GatewayStreamEngine:
     def _status_display(self) -> None:
         disconnected_ticks = 0
         while self.running:
-            time.sleep(10)
-            if not self.running:
+            if self._stop_event.wait(30.0) or not self.running:
                 break
 
             counted_hours = self.counted_stream_seconds / 3600.0
@@ -1692,20 +1696,6 @@ class GatewayStreamEngine:
                     self.console.warn("watchdog", "connection stalled — rejoining voice...")
                     self._force_rejoin_voice()
                     disconnected_ticks = 0
-
-            if self.stream_connected and self.stream_key and self.ws and not self.ws.closed:
-                try:
-                    self.ws.send(json.dumps({
-                        "op": 22,
-                        "d": {
-                            "stream_key": self.stream_key,
-                            "paused": False,
-                        },
-                    }))
-                except Exception:
-                    pass
-                if self.viewer_engine:
-                    self.viewer_engine.watch(self.stream_key)
 
     def _reconnect(self, can_resume: bool = True) -> bool:
         C = self.console
@@ -1886,11 +1876,13 @@ class GatewayStreamEngine:
                     continue
 
                 now = time.time()
-                if now - last_hb > self.heartbeat_interval:
+                remaining = self.heartbeat_interval - (now - last_hb)
+                if remaining <= 0:
                     if self.ws and not self.ws.closed:
                         try:
                             self.ws.send(json.dumps({"op": 1, "d": self.sequence}))
                             last_hb = now
+                            remaining = self.heartbeat_interval
                         except Exception as exc:
                             self.console.warn("gateway", f"heartbeat failed ({exc})")
                             if not self._reconnect():
@@ -1898,7 +1890,7 @@ class GatewayStreamEngine:
                             last_hb = time.time()
                             continue
 
-                msg = self.ws.recv(timeout=1.0)
+                msg = self.ws.recv(timeout=max(0.5, remaining))
                 if not msg:
                     continue
 
@@ -2270,6 +2262,7 @@ class GatewayStreamEngine:
     def _cleanup(self, guild_id: str = "") -> None:
         C = self.console
         self.running = False
+        self._stop_event.set()
         target_guild = guild_id or self.guild_id
 
         if self.ws and not self.ws.closed and self.stream_key:
